@@ -13,20 +13,22 @@ This agent is responsible for:
 - Calling the configured LLM provider (Gemini / OpenAI / Anthropic)
 - Returning a clean, conversational recommendation response
 
-Students:
-- The prompt builder is implemented below.
-- You need to complete the LLM call for your chosen provider (see TODOs).
-- Only implement the provider your team is using — leave others as stubs.
-
-Testing note:
-- Until an LLM provider is implemented, get_recommendation() returns a
-  clearly-labeled placeholder response instead of crashing. This lets
-  anyone test the Search and Compare agents end-to-end through /chat
-  before the LLM integration task is picked up.
+Implementation:
+- Supports Gemini, OpenAI, and Anthropic.
+- Uses the configured provider as the primary provider.
+- Automatically switches to alternative providers if the primary fails.
+- Skips providers whose API keys are not configured.
+- Returns a product-summary fallback if all providers fail.
 """
+import logging
+
+logger = logging.getLogger(__name__)
 
 import config
 from langsmith import traceable
+from google import genai
+from openai import OpenAI
+from anthropic import Anthropic
 
 
 def build_prompt(user_query: str, top_products: list[dict]) -> str:
@@ -128,15 +130,44 @@ def get_recommendation(user_query: str, top_products: list[dict]) -> str:
             f"Unknown LLM_PROVIDER: '{provider}'. Set it to gemini, openai, or anthropic in .env"
         )
 
-    try:
-        if provider == "gemini":
-            return _call_gemini(prompt)
-        elif provider == "openai":
-            return _call_openai(prompt)
-        elif provider == "anthropic":
-            return _call_anthropic(prompt)
-    except NotImplementedError:
-        return _build_fallback_response(provider, top_products)
+    # Start with the configured provider, then try the alternatives.
+    provider_order = [provider] + [
+        name for name in ("gemini", "openai", "anthropic")
+        if name != provider
+    ]
+
+    provider_functions = {
+        "gemini": _call_gemini,
+        "openai": _call_openai,
+        "anthropic": _call_anthropic,
+    }
+
+    provider_api_keys = {
+        "gemini": config.GEMINI_API_KEY,
+        "openai": config.OPENAI_API_KEY,
+        "anthropic": config.ANTHROPIC_API_KEY,
+    }
+
+    for current_provider in provider_order:
+        if not provider_api_keys[current_provider]:
+            continue
+
+        try:
+            response = provider_functions[current_provider](prompt)
+
+            if response and response.strip():
+                return response
+
+            raise ValueError("Provider returned an empty response.")
+
+        except Exception as exc:
+            logger.warning(
+                "%s provider failed (%s). Trying the next provider.",
+                current_provider,
+                type(exc).__name__,
+            )
+
+    return _build_fallback_response(provider, top_products)
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -144,55 +175,70 @@ def get_recommendation(user_query: str, top_products: list[dict]) -> str:
 # ─────────────────────────────────────────────────────────────────────────────
 
 def _call_gemini(prompt: str) -> str:
-    """
-    Calls the Google Gemini API and returns the response text.
+    """Calls the Google Gemini API and returns the response text."""
 
-    TODO:
-        1. Install the SDK:       pip install google-genai
-        2. Import and call:
-               from google import genai
-               client = genai.Client(api_key=config.GEMINI_API_KEY)
-               response = client.models.generate_content(
-                   model="gemini-2.0-flash",
-                   contents=prompt
-               )
-               return response.text
-    """
-    raise NotImplementedError("Gemini integration not yet implemented. See TODO in _call_gemini()")
+    if not config.GEMINI_API_KEY:
+        raise ValueError("Gemini API key is not configured.")
+
+    client = genai.Client(api_key=config.GEMINI_API_KEY)
+
+    response = client.models.generate_content(
+        model="gemini-2.0-flash",
+        contents=prompt,
+    )
+
+    if not response.text:
+        raise ValueError("Gemini returned an empty response.")
+
+    return response.text
 
 
 def _call_openai(prompt: str) -> str:
-    """
-    Calls the OpenAI API and returns the response text.
+    """Calls the OpenAI API and returns the response text."""
 
-    TODO:
-        1. Install the SDK:       pip install openai
-        2. Import and call:
-               from openai import OpenAI
-               client = OpenAI(api_key=config.OPENAI_API_KEY)
-               response = client.chat.completions.create(
-                   model="gpt-4o-mini",
-                   messages=[{"role": "user", "content": prompt}]
-               )
-               return response.choices[0].message.content
-    """
-    raise NotImplementedError("OpenAI integration not yet implemented. See TODO in _call_openai()")
+    if not config.OPENAI_API_KEY:
+        raise ValueError("OpenAI API key is not configured.")
+
+    client = OpenAI(api_key=config.OPENAI_API_KEY)
+
+    response = client.chat.completions.create(
+        model="gpt-4o-mini",
+        messages=[
+            {"role": "user", "content": prompt}
+        ],
+    )
+
+    content = response.choices[0].message.content
+
+    if not content:
+        raise ValueError("OpenAI returned an empty response.")
+
+    return content
 
 
 def _call_anthropic(prompt: str) -> str:
-    """
-    Calls the Anthropic Claude API and returns the response text.
+    """Calls the Anthropic Claude API and returns the response text."""
 
-    TODO:
-        1. Install the SDK:       pip install anthropic
-        2. Import and call:
-               import anthropic
-               client = anthropic.Anthropic(api_key=config.ANTHROPIC_API_KEY)
-               message = client.messages.create(
-                   model="claude-haiku-4-5-20251001",
-                   max_tokens=512,
-                   messages=[{"role": "user", "content": prompt}]
-               )
-               return message.content[0].text
-    """
-    raise NotImplementedError("Anthropic integration not yet implemented. See TODO in _call_anthropic()")
+    if not config.ANTHROPIC_API_KEY:
+        raise ValueError("Anthropic API key is not configured.")
+
+    client = Anthropic(api_key=config.ANTHROPIC_API_KEY)
+
+    message = client.messages.create(
+        model="claude-3-5-haiku-latest",
+        max_tokens=512,
+        messages=[
+            {"role": "user", "content": prompt}
+        ],
+    )
+
+    response_text = "".join(
+        block.text
+        for block in message.content
+        if hasattr(block, "text")
+    )
+
+    if not response_text.strip():
+        raise ValueError("Anthropic returned an empty response.")
+
+    return response_text
