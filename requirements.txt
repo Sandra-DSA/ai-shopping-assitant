@@ -4,10 +4,10 @@ requests
 python-dotenv
 pandas
 
-# LLM SDKs — install only the one you need
-# google-generativeai       # for Gemini
-# openai                    # for OpenAI
-# anthropic                 # for Anthropic Claude
+# LLM SDKs – Multi-provider support
+google-genai
+openai
+anthropic
 
 # Testing
 pytest
@@ -15,3 +15,6 @@ httpx
 
 # Frontend UI (optional)
 streamlit
+
+# Observability
+langsmith
